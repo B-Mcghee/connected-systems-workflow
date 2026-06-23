@@ -1,0 +1,36 @@
+{
+  "name": "connected-systems-workflow",
+  "version": "0.2.0",
+  "description": "A guided, gated connected-systems engineering workflow that takes any change — feature, fix, refactor, or whole-app conversion — from intake through discovery, an evidence-backed system contract, investigation, a lifecycle-shaped plan, convergence-loop architect review, RED-GREEN-REFACTOR TDD, E2E verification, shipping, and self-review. Generalized from a personal integration workflow; parameterized per-project via workflow-config.yaml so it runs on any repo, tracker, and stack. Designed so a non-engineer can drive rigorous, system-level changes by answering structured intake questions instead of knowing the pipeline.",
+  "author": "Brandon McGhee",
+  "keywords": [
+    "workflow", "orchestrator", "system-contract", "tdd", "architect-review",
+    "connected-systems", "integration", "discovery", "self-review", "internal-tools"
+  ],
+  "components": {
+    "skills": [
+      "skills/connected-systems-workflow",
+      "skills/explain",
+      "skills/test-driven-development",
+      "skills/self-review",
+      "skills/finalize-pr",
+      "skills/generate-qa-release-notes"
+    ],
+    "commands": ["commands/ship-pr.md"],
+    "agents": "agents/",
+    "rules": "rules/"
+  },
+  "config": "workflow-config.yaml",
+  "dependencies": {
+    "required_for_infra": {
+      "plugin": "terraform-agent",
+      "marketplace": "symmetry-marketplace",
+      "required_version": ">=1.0.4",
+      "source_repo": "SymmetrySoftware/shared-marketplace",
+      "reason": "Infrastructure/IaC steps are delegated to terraform-agent (validate/plan/OPA, never apply). It is NOT bundled by default. If a plan has infra steps and the handler isn't available, the orchestrator STOPS, asks the user's consent, and PULLS IT IN — there is no silent fallback and the user is never told to go install it themselves. Non-infra work has no dependency.",
+      "acquisition": "On consent, the orchestrator pulls the dependency into the workflow by one of two methods: (1) VENDOR — copy the locally-cached terraform-agent skill tree into agents/vendor/terraform-agent/; or (2) EXTRACT-AS-SKILL — fetch/extract the terraform-agent and install it as skills/terraform-agent/ inside this plugin. Either way it becomes part of the workflow; the user only consents.",
+      "vendor_path": "agents/vendor/terraform-agent/",
+      "skill_path": "skills/terraform-agent/"
+    }
+  }
+}

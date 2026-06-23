@@ -1,0 +1,57 @@
+# =============================================================================
+# EXAMPLE OVERLAY — Symmetry "public self-signup" auth (reference implementation)
+#
+# This is the SYMMETRY-FILLED INSTANCE of the generic, parameterized recipe at
+# examples/aws-amplify-cognito-auth.yaml (allowed_email_domain=symmetry.com). For a
+# new AWS project, prefer the parameterized recipe and fill in your own values; this
+# file is kept as a worked example. It is NOT loaded by default.
+#
+# Context: a self-contained auth path that needs NO external IdP admin (no
+# Okta/Identity Center grant) — a deliberate interim until Okta/SSO federation
+# is migrated in later. Audience: "anyone at Symmetry," the intended audience of
+# an internal tool.
+# =============================================================================
+
+exposure_option:
+  label: "Public, gated by Symmetry self-signup (Amplify + Cognito + MFA + @symmetry.com)"
+  gate: identity            # internet-reachable; gate is identity, not network
+  needs_external_idp_admin: false
+  successor: "Okta/SSO federation (native Cognito users migrate to federated later)"
+
+  # Each item below becomes its own contract rule (CR) the plan must implement.
+  implementation:
+    - id: frontend_login
+      detail: >
+        AWS Amplify Auth in the frontend — drives the Cognito Hosted-UI login +
+        callback + token storage/refresh; backend validates the resulting Cognito JWT.
+    - id: identity_store
+      detail: "Cognito User Pool (native users) as the identity store + token issuer."
+    - id: domain_restriction
+      detail: >
+        Pre-sign-up Lambda trigger that REJECTS any address not in the symmetry.com
+        domain. CRITICAL: match the domain EXACTLY and ANCHORED (case-insensitive) —
+        the part after the final "@" must equal "symmetry.com", NOT a substring/contains
+        check. A loose check leaks "attacker@symmetry.com.evil.com", "x@notsymmetry.com",
+        or "@symmetry.com" embedded in a display name.
+      test_required: >
+        The contract rule MUST include a test for those exact bypass strings.
+    - id: email_verification
+      detail: >
+        Cognito sends a code to the address; the account stays inactive until the code is
+        entered. THIS is the real lock: the domain trigger only checks the typed string
+        (spoofable on its own), but verification proves the registrant CONTROLS a real
+        symmetry.com mailbox (recipient-control, not sender-trust). A bad actor cannot
+        receive mail at an inbox they don't own, so a forged "@symmetry.com" string never
+        activates. Domain-trigger + email-verify together make the gate non-spoofable;
+        neither alone is sufficient.
+    - id: mfa
+      detail: >
+        MFA / 2-step — TOTP (or SMS) enabled on the pool. Blunts a phished/compromised
+        mailbox (the one residual way in is owning a real account upstream).
+    - id: group_on_signup
+      detail: "Post-confirmation trigger places the user in the appropriate Cognito group for the tool."
+
+  scope_note: >
+    This gate is AUTHENTICATION (proves Symmetry staff), not per-feature AUTHORIZATION —
+    if the tool needs role/feature-level permissions, those are a separate concern the
+    plan must add.

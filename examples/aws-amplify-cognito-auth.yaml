@@ -1,0 +1,84 @@
+# =============================================================================
+# RECIPE — AWS Amplify + Cognito public self-signup auth (parameterized, opt-in)
+#
+# A batteries-included reference for the generic exposure option
+# "Public, gated by your org's SSO / auth provider" in workflow-config.yaml.
+# It is NOT loaded by default and is AWS-specific. Any AWS-hosted internal tool
+# can adopt it by filling in the `parameters` below and merging `exposure_option`
+# into the project's workflow-config.yaml; the plan then implements the full
+# login flow as contract rules.
+#
+# Why this exists: it's a SELF-CONTAINED auth path that needs NO external IdP
+# admin (no Okta/Identity Center grant) — a deliberate interim that any team can
+# stand up themselves, with org-federated SSO as the planned successor (native
+# Cognito users migrate to federated later).
+#
+# Scope of "beneficial for all": this benefits all AWS-hosted tools. Non-AWS
+# projects should implement the same SHAPE (login + allow-rule + verification +
+# MFA) with their own provider — the reasoning below is provider-agnostic; only
+# the Amplify/Cognito/Lambda mechanics are AWS.
+# =============================================================================
+
+# ---- Fill these in for your project (the only org-specific values) ----------
+parameters:
+  allowed_email_domain: "<your-domain.com>"   # e.g. "acme.com" — who may register
+  aws_region:           "<aws-region>"        # e.g. "us-west-2"
+  cognito_pool_name:    "<app>-users"         # the User Pool name
+  cognito_group:        "<app>-users"         # group assigned on signup
+  federation_successor: "your org SSO/SAML (migrate native users to federated later)"
+
+exposure_option:
+  label: "Public, gated by self-signup (AWS Amplify + Cognito + MFA + email-domain restriction)"
+  gate: identity            # internet-reachable; gate is identity, not network
+  provider: aws             # AWS-specific recipe
+  needs_external_idp_admin: false
+  successor: "{parameters.federation_successor}"
+
+  # Each item below becomes its own contract rule (CR) the plan must implement.
+  # {parameters.*} are substituted from the block above.
+  implementation:
+    - id: frontend_login
+      detail: >
+        AWS Amplify Auth in the frontend — drives the Cognito Hosted-UI login +
+        callback + token storage/refresh; backend validates the resulting Cognito JWT.
+    - id: identity_store
+      detail: >
+        Cognito User Pool (native users) named {parameters.cognito_pool_name} in
+        {parameters.aws_region} as the identity store + token issuer.
+    - id: domain_restriction
+      detail: >
+        Pre-sign-up Lambda trigger that REJECTS any address not in the
+        {parameters.allowed_email_domain} domain. CRITICAL: match the domain EXACTLY and
+        ANCHORED (case-insensitive) — the part after the final "@" must EQUAL
+        {parameters.allowed_email_domain}, NOT a substring/contains check. A loose check
+        leaks "attacker@{parameters.allowed_email_domain}.evil.com",
+        "x@not{parameters.allowed_email_domain}", or the domain embedded in a display name.
+      test_required: >
+        The contract rule MUST include a test for those exact bypass strings.
+    - id: email_verification
+      detail: >
+        Cognito sends a code to the address; the account stays inactive until the code is
+        entered. THIS is the real lock: the domain trigger only checks the typed string
+        (spoofable on its own), but verification proves the registrant CONTROLS a real
+        mailbox at the allowed domain (recipient-control, not sender-trust). A bad actor
+        cannot receive mail at an inbox they don't own, so a forged address string never
+        activates. Domain-trigger + email-verify together make the gate non-spoofable;
+        neither alone is sufficient.
+    - id: mfa
+      detail: >
+        MFA / 2-step — TOTP (or SMS) enabled on the pool. Blunts a phished/compromised
+        mailbox (the one residual way in is owning a real account upstream).
+    - id: group_on_signup
+      detail: >
+        Post-confirmation trigger places the user in the {parameters.cognito_group}
+        Cognito group for the tool.
+
+  scope_note: >
+    This gate is AUTHENTICATION (proves the user holds an allowed-domain mailbox), not
+    per-feature AUTHORIZATION — if the tool needs role/feature-level permissions, those
+    are a separate concern the plan must add.
+
+  infra_note: >
+    The Cognito pool, Lambda triggers, and MFA config are infrastructure — route those
+    plan steps to the infra agent (terraform-agent) per the workflow's routing rules;
+    validate/plan/OPA, never apply.

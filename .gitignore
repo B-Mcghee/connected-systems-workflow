@@ -1,0 +1,17 @@
+# macOS
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
+
+# Workflow working artifacts (per-feature, not source)
+temp-*/
+
+# Local env / secrets — never commit
+.env
+.env.*
+*.local
+credentials.json
+*.pem
+*.key

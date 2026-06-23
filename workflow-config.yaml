@@ -1,0 +1,245 @@
+# =============================================================================
+# workflow-config.yaml — generalization seam for the connected-systems
+# integration workflow plugin.
+#
+# This is a SCHEMA + annotated reference (draft v0.1). The plugin reads ONE
+# instance of this file per project. Every field maps to a hardcoded "specific"
+# the architecture crawl found in the personal ~/.claude workflow; lifting them
+# here is what lets the same cohesive flow (discovery -> contract -> investigate
+# -> plan -> architect -> TDD -> e2e -> ship -> self-review -> document) run on
+# any project without Symmetry baked in.
+#
+# Convention: every binding has a sane DEFAULT so an unconfigured project still
+# runs the front half (discovery..architect) — only the Jira/branch/KB-coupled
+# back half degrades gracefully when its block is absent.
+# =============================================================================
+
+version: 1                          # schema version (the plugin pins this)
+
+project:
+  name: ""                          # human label, e.g. "Acme Billing API"
+  # Artifact working dir convention. The whole flow passes artifacts through
+  # temp-<feature>/. <feature> is derived from `feature_id` below.
+  artifact_dir_pattern: "temp-{feature}"   # default matches the personal workflow
+
+# -----------------------------------------------------------------------------
+# IDENTITY — the #1 generalization hotspot. ship-pr HARD-GATES on the branch
+# pattern today (brandon/STEAI-XXX) and will block any non-conforming branch.
+# -----------------------------------------------------------------------------
+identity:
+  feature_id:
+    # How a unit of work is identified. The personal flow assumes a Jira ticket;
+    # generalize to allow free-form so non-engineers/conversational work is valid.
+    source: "ticket"               # ticket | freeform | branch
+    ticket_prefix: ""              # e.g. "STEAI" (empty => no prefix enforced)
+    required: false                # if false, conversational/freeform work is allowed
+  branch:
+    # ship-pr Step 1.3 enforces this. Use {author}/{ticket} style; tokens below.
+    pattern: "{author}/{feature}"  # e.g. "{author}/{ticket}" or "feature/{feature}"
+    enforce: false                 # true = HARD GATE (today's behavior); false = warn only
+    author_token: ""               # e.g. "brandon"; empty => derive from git config user
+  persona:
+    # self-review signs GitHub replies with this. Personal/brand string.
+    review_signature: ""           # e.g. "— Clutch, <name>'s AI teammate"; empty => unsigned
+
+# -----------------------------------------------------------------------------
+# ISSUE TRACKER — crawl found TWO different Jira hosts AND two different MCP
+# namespaces in one pipeline. Unify behind one adapter; make the whole block
+# OPTIONAL (front half of the flow accepts conversational input with no tracker).
+# -----------------------------------------------------------------------------
+tracker:
+  enabled: false                   # false => conversational-only; Phase 8 QA-note posting is skipped
+  type: "none"                     # jira | github_issues | linear | none
+  host: ""                         # e.g. "acme.atlassian.net"
+  mcp_namespace: ""                # the ONE MCP tool prefix to use, e.g. "mcp__jiraconfluencegusto__"
+  cloud_id: ""                     # tracker-specific (Jira cloudId)
+  custom_fields: {}                # map of logical->tracker field id, e.g. {epic_link: "customfield_10014"}
+  post_qa_notes: false             # Phase 8: post QA release notes back to the ticket
+
+# -----------------------------------------------------------------------------
+# VCS / PR
+# -----------------------------------------------------------------------------
+vcs:
+  provider: "github"               # github | gitlab | bitbucket
+  default_base_branch: "main"
+  pr_cli: "gh"                     # used by ship-pr Step 6
+  pr_title_pattern: "{feature}: {summary}"
+  pr_body_template: ""             # path to a PR-body template; empty => use the built-in
+
+# -----------------------------------------------------------------------------
+# REPO PROFILE — TDD/ship-pr/self-review build gates assume a frontend/+backend/
+# (+ste-profiler/) monorepo with specific commands. Make the layout + commands
+# data. `stacks` drives engineer routing AND which build/test/lint commands run.
+# -----------------------------------------------------------------------------
+repo:
+  layout: "monorepo"               # monorepo | single | polyrepo
+  stacks:
+    # One entry per stack present. `path_globs` decides which stack a changed
+    # file belongs to (drives build gates AND engineer routing).
+    - name: "backend"
+      language: "python"
+      path_globs: ["backend/**"]
+      build:   "cd backend && python -m pytest --tb=short -q"
+      lint:    "cd backend && ruff check ."
+      typecheck: ""
+      test:    "cd backend && python -m pytest --tb=short -q"
+    - name: "frontend"
+      language: "typescript"
+      path_globs: ["frontend/**"]
+      build:   "cd frontend && npx vite build"
+      lint:    "cd frontend && npm run lint"
+      typecheck: "cd frontend && npx tsc --noEmit"
+      test:    "cd frontend && npx vitest run --reporter=verbose"
+  # Feature-area map: ship-pr maps changed paths -> a requirements-doc area.
+  feature_areas: {}                # e.g. {"backend/app": "api", "frontend/src": "web-ui"}
+  recon_cache_path: "~/.claude/repo-recon-cache.md"   # TDD Phase 0 cache (host path)
+
+# -----------------------------------------------------------------------------
+# ENGINEER ROUTING — implementation-planner Phase 4 + TDD Phase 2 GREEN.
+# Maps a stack's language to the agent that owns its code. terraform-agent is a
+# first-class routing target here (today it's only a prose override in CLAUDE.md,
+# NOT wired into the routing table — generalizing fixes that).
+# -----------------------------------------------------------------------------
+routing:
+  by_language:
+    python:     "principal-python-engineer"
+    typescript: "principal-react-engineer"
+    react:      "principal-react-engineer"
+    java:       "principal-java-engineer"
+    terraform:  "terraform-agent"     # infra delegated to the terraform-agent skill
+    default:    "senior-engineer"
+  # Connected cross-stack lifecycle changes stay with ONE engineer (dominant stack).
+  keep_cross_stack_together: true
+  infra:
+    # REQUIRED-FOR-INFRA DEPENDENCY. Infrastructure steps are delegated to this
+    # skill, which is a SEPARATE plugin (terraform-agent @ symmetry-marketplace) —
+    # NOT bundled here. If a plan has infra steps and this skill is not resolvable,
+    # the orchestrator STOPS and tells the user they are missing the dependency and
+    # how to add it (see "Infra dependency preflight" in the orchestrator skill).
+    # There is NO silent fallback — infra must be handled by the real agent.
+    agent: "terraform-agent:terraform-agent"
+    required_marketplace: "symmetry-marketplace"   # where the dependency comes from
+    install_hint: "Add the symmetry-marketplace, then install the terraform-agent plugin, before running infra steps."
+    # Plan steps touching these globs are infra steps: they route to `agent` and are
+    # validated by tooling (terraform validate/plan/OPA), never unit tests, never apply.
+    terraform_path_globs: ["infra/**", "terraform/**", "**/*.tf"]
+
+# -----------------------------------------------------------------------------
+# INTAKE — the gap the crawl flagged: ZERO AskUserQuestion anywhere; all prompts
+# are prose. For non-engineers, add STRUCTURED intake gates. These declare the
+# questions the orchestrator asks; empty list => fall back to prose "any more
+# context?" behavior.
+# -----------------------------------------------------------------------------
+intake:
+  # Phase 1 (discovery) — replaces "Any additional context to add?" with structure.
+  discovery_questions:
+    - id: "what_is_it"
+      prompt: "What is the thing being built/changed? (the entity, in one sentence)"
+      type: "freeform"
+      required: true
+    - id: "users"
+      prompt: "Who uses it, and is it internal or external?"
+      type: "single_select"
+      options: ["internal/trusted", "external/public", "mixed"]
+      required: true
+    - id: "constraints"
+      prompt: "Any hard constraints? (must coexist with X, offline, data sensitivity, deadline)"
+      type: "freeform"
+      required: false
+  # Pre-plan gate (between system-contract and planning) — the expectations
+  # questions whose absence caused rework (exposure, access model, coexistence).
+  #
+  # IMPORTANT: these CAPTURE REQUIREMENTS only. The answer becomes a constraint/
+  # contract rule that the plan + TDD must satisfy USING THE PROJECT'S OWN STACK.
+  # Only postures the workflow can HONESTLY support are offered. Identity/login
+  # gating is intentionally NOT an option: it depends on an external IdP/SSO that
+  # typically requires admin credentials the operator does not hold — the workflow
+  # cannot deliver it, so it is not presented as a choice.
+  # These questions are OPTIONAL and OFF by default — include them only when a
+  # project's intake actually needs them (set the list; empty = skip the gate).
+  pre_plan_questions:
+    - id: "exposure"
+      prompt: "How should this be reachable?"
+      type: "single_select"
+      options:
+        - "Private / network-restricted (VPN or internal network — recommended for internal tools)"
+        - "Public, gated by your org's SSO / auth provider (you define the implementation)"
+        - "Local-only (runs on the user's machine; not hosted)"
+      required: false
+      # Posture notes the orchestrator must surface with the answer. These CAPTURE a
+      # requirement; the plan implements it with the PROJECT'S OWN stack/IdP. The
+      # workflow ships no auth mechanism of its own.
+      #
+      #  - Private/network-restricted: the default safe posture for internal tools — the
+      #    gate is NETWORK (VPN / internal subnet / IP allowlist). The plan records the
+      #    network constraint; implementation is the project's infra.
+      #
+      #  - Public, gated by your org's SSO/auth provider: an internet-reachable app whose
+      #    gate is IDENTITY, not network. The workflow does NOT supply the auth — record it
+      #    as a contract constraint and have the plan implement it with whatever identity
+      #    provider/stack the project uses (its SSO, OIDC/SAML broker, or a self-signup
+      #    flow). Whatever the mechanism, the plan MUST cover, each as its own contract rule:
+      #      * a login flow in the frontend + token validation in the backend;
+      #      * who is allowed to register/sign in (the allow-rule — e.g. an email-domain
+      #        restriction). If a domain/identifier restriction is used, match it EXACTLY
+      #        and ANCHORED (case-insensitive) — e.g. the part after the final "@" must
+      #        equal the allowed domain, NOT a substring/contains check (a loose check
+      #        leaks "attacker@allowed.com.evil.com", "x@notallowed.com", etc.) — and the
+      #        contract rule MUST include a test for those bypass strings;
+      #      * proof-of-control (e.g. email/SMS verification) so a typed identifier alone
+      #        can't pass — verification is the real lock, the allow-rule only checks the
+      #        string;
+      #      * MFA / 2-step;
+      #      * any per-tool group/role assignment the app needs.
+      #    Scope: this is AUTHENTICATION (who are you), not per-feature AUTHORIZATION — if
+      #    the tool needs role/feature-level permissions, that's a separate concern the
+      #    plan must add.
+      #    If you're on AWS, there's a batteries-included recipe — fill in your email
+      #    domain + region and the plan implements the whole login flow (Amplify + Cognito
+      #    self-signup, email-domain trigger, email verification, MFA, group-on-signup):
+      #    examples/aws-amplify-cognito-auth.yaml. (examples/symmetry-public-auth.yaml is
+      #    the Symmetry-filled instance of that recipe.) Use as a model, not a default.
+      #
+      #  - Local-only: no hosting/exposure; runs on the user's machine (e.g. the desktop
+      #    path of a desktop+web coexistence).
+    - id: "coexistence"
+      prompt: "Must any existing system keep working unchanged alongside this?"
+      type: "freeform"
+      required: false
+
+# -----------------------------------------------------------------------------
+# GATES — phase-discipline thresholds. Lets a project tune strictness without
+# editing the rules. Defaults mirror the personal workflow exactly.
+# -----------------------------------------------------------------------------
+gates:
+  require_discovery_before_contract: true
+  contract_validator: true              # run system-contract-validator (Phase 2v)
+  architect:
+    convergence_min_rounds: 2
+    convergence_max_rounds: 6
+    accept_verdicts: ["APPROVED", "APPROVED_WITH_NOTES"]
+  tdd_required: true
+  e2e:
+    ui_changes: "playwright"            # playwright | none
+    api_only: "api_e2e"                 # api_e2e | none
+    infra_only: "tooling"               # terraform validate / docker compose config
+  ship:
+    build_gate: true                    # ship-pr Step 0 hard gate
+    requirements_gate: false            # ship-pr Step 3 — needs docs/<area> convention; off by default
+    artifact_gate: true                 # ship-pr Step 4 — checks temp-<feature>/ artifacts
+    contract_coverage_gate: true        # ship-pr Step 5
+
+# NOTE: This workflow ENDS at Phase 9 (merge-ready, self-reviewed, CI-checked PR).
+# Persisting a durable work summary to a knowledge base is intentionally NOT part
+# of this workflow — it is operator/org-specific and belongs to the operator's own
+# tooling. There is no knowledge/document-work phase here by design.
+
+# -----------------------------------------------------------------------------
+# TEMPLATES — now that templates/ exists, point each artifact at its template.
+# Relative to the plugin root (or absolute). These replace the inline copies.
+# -----------------------------------------------------------------------------
+templates:
+  system_contract:  "templates/system-contract.md"
+  requirements:     "templates/requirements.md"
+  plan:             "templates/plan.md"
+  architect_review: "templates/architect-review.md"
